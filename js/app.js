@@ -285,6 +285,12 @@ class App {
       }
     });
 
+    document.getElementById('shareSamagriWhatsappBtn')?.addEventListener('click', () => {
+      if (this.activePamphletService) {
+        shareOnWhatsApp(this.activePamphletService, this.profile);
+      }
+    });
+
     // Header contact button
     document.getElementById('headerContactTrigger')?.addEventListener('click', () => {
       this.openContactModal();
