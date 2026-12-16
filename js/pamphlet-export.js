@@ -1,7 +1,150 @@
 /**
  * પેમ્ફ્લેટ એક્સપોર્ટ અને વ્હોટ્સએપ શેર મોડ્યુલ
- * html2canvas અને jsPDF દ્વારા ઉચ્ચ ગુણવત્તાવાળા ઈમેજ અને પીડીએફ ડાઉનલોડ
+ * html2canvas અને jsPDF દ્વારા ઉચ્ચ ગુણવત્તાવાળા 1:1 સ્ક્વેર ઈમેજ અને પીડીએફ ડાઉનલોડ
  */
+
+/**
+ * ક્લોન કરેલ પેમ્ફ્લેટ કાર્ડમાં રહેલી બધી ઈમેજ અને ફોન્ટ લોડ થાય તેની રાહ જુઓ
+ */
+async function waitForAssets(container) {
+  if (document.fonts && document.fonts.ready) {
+    try {
+      await document.fonts.ready;
+    } catch (e) {}
+  }
+
+  const images = Array.from(container.querySelectorAll('img'));
+  await Promise.all(
+    images.map(img => {
+      if (img.complete && img.naturalWidth > 0) return Promise.resolve();
+      return new Promise(resolve => {
+        const done = () => resolve();
+        img.addEventListener('load', done, { once: true });
+        img.addEventListener('error', done, { once: true });
+        setTimeout(done, 2500);
+      });
+    })
+  );
+}
+
+/**
+ * માત્ર પૂજા વિગત અને સામગ્રી કાર્ડ કન્ટેનરને ઓફ-સ્ક્રીન ક્લોન કરીને કેપ્ચર કરો
+ * જેથી મોડલ સ્ક્રોલ, ટ્રાન્સફોર્મ કે આખા પેજનો સ્ક્રીનશોટ ન આવે
+ */
+async function captureCardContainer(element, { targetWidth = 960, scale = 2 } = {}) {
+  const exportHost = document.createElement('div');
+  exportHost.setAttribute('aria-hidden', 'true');
+  exportHost.style.cssText = [
+    'position: fixed',
+    'left: -99999px',
+    'top: 0',
+    'width: auto',
+    'height: auto',
+    'margin: 0',
+    'padding: 0',
+    'background: transparent',
+    'z-index: -1',
+    'pointer-events: none',
+    'opacity: 1',
+    'visibility: visible'
+  ].join(';');
+
+  const clone = element.cloneNode(true);
+  clone.removeAttribute('id');
+  clone.style.width = `${targetWidth}px`;
+  clone.style.maxWidth = `${targetWidth}px`;
+  clone.style.margin = '0';
+  clone.style.boxSizing = 'border-box';
+  clone.style.transform = 'none';
+
+  // Ensure hero banner stays horizontal in desktop card layout during export
+  const heroBanner = clone.querySelector('.pamphlet-hero-banner');
+  if (heroBanner) {
+    heroBanner.style.flexDirection = 'row';
+    heroBanner.style.textAlign = 'left';
+  }
+  const heroMeta = clone.querySelector('.pamphlet-hero-meta');
+  if (heroMeta) {
+    heroMeta.style.textAlign = 'left';
+  }
+
+  exportHost.appendChild(clone);
+  document.body.appendChild(exportHost);
+
+  try {
+    await waitForAssets(clone);
+
+    // If tall samagri list makes height much larger than width, widen slightly (up to 1120px)
+    // so the card sits naturally balanced inside a 1:1 square frame
+    const measuredHeight = clone.scrollHeight;
+    if (measuredHeight > targetWidth * 1.15) {
+      const balancedWidth = Math.min(1120, Math.max(targetWidth, Math.round(measuredHeight * 0.92)));
+      clone.style.width = `${balancedWidth}px`;
+      clone.style.maxWidth = `${balancedWidth}px`;
+    }
+
+    const rect = clone.getBoundingClientRect();
+    const captureWidth = Math.ceil(rect.width);
+    const captureHeight = Math.ceil(clone.scrollHeight);
+
+    const cardCanvas = await window.html2canvas(clone, {
+      scale,
+      useCORS: true,
+      backgroundColor: '#FFFDF8',
+      logging: false,
+      scrollX: 0,
+      scrollY: 0,
+      width: captureWidth,
+      height: captureHeight,
+      windowWidth: Math.max(captureWidth + 100, 1280),
+      windowHeight: Math.max(captureHeight + 100, 1280)
+    });
+
+    return cardCanvas;
+  } finally {
+    if (exportHost.parentNode) {
+      exportHost.parentNode.removeChild(exportHost);
+    }
+  }
+}
+
+/**
+ * કેપ્ચર કરેલા કાર્ડને સુંદર પેડિંગ સાથે ચોરસ (1:1) કેનવાસમાં ગોઠવો
+ */
+function composeSquareCanvas(sourceCanvas, paddingRatio = 0.06, minPadding = 96) {
+  const maxDim = Math.max(sourceCanvas.width, sourceCanvas.height);
+  const pad = Math.max(minPadding, Math.round(maxDim * paddingRatio));
+  const squareSize = maxDim + pad * 2;
+
+  const squareCanvas = document.createElement('canvas');
+  squareCanvas.width = squareSize;
+  squareCanvas.height = squareSize;
+
+  const ctx = squareCanvas.getContext('2d');
+  // Warm cream background matching the Dharmik Light Theme
+  ctx.fillStyle = '#FFFDF7';
+  ctx.fillRect(0, 0, squareSize, squareSize);
+
+  // Subtle decorative outer border inside the square frame
+  const inset = Math.max(16, Math.round(pad * 0.25));
+  ctx.strokeStyle = '#FDE68A';
+  ctx.lineWidth = Math.max(3, Math.round(squareSize * 0.002));
+  ctx.strokeRect(inset, inset, squareSize - inset * 2, squareSize - inset * 2);
+
+  // Center the captured pooja card inside the 1:1 square
+  const drawX = Math.round((squareSize - sourceCanvas.width) / 2);
+  const drawY = Math.round((squareSize - sourceCanvas.height) / 2);
+
+  ctx.save();
+  ctx.shadowColor = 'rgba(139, 30, 15, 0.12)';
+  ctx.shadowBlur = Math.round(pad * 0.45);
+  ctx.shadowOffsetX = 0;
+  ctx.shadowOffsetY = Math.round(pad * 0.14);
+  ctx.drawImage(sourceCanvas, drawX, drawY);
+  ctx.restore();
+
+  return squareCanvas;
+}
 
 export async function downloadPamphletAsImage(elementId, poojaTitle = "Pooja_Pamphlet") {
   const element = document.getElementById(elementId);
@@ -17,18 +160,12 @@ export async function downloadPamphletAsImage(elementId, poojaTitle = "Pooja_Pam
       throw new Error("html2canvas લાઇબ્રેરી લોડ થઈ નથી");
     }
 
-    // Scroll to top of element for clean capture
-    const canvas = await window.html2canvas(element, {
-      scale: 2, // High resolution capture
-      useCORS: true,
-      allowTaint: true,
-      backgroundColor: '#FFFDF7',
-      logging: false
-    });
+    const cardCanvas = await captureCardContainer(element, { targetWidth: 960, scale: 2 });
+    const squareCanvas = composeSquareCanvas(cardCanvas, 0.06, 96);
 
     const link = document.createElement('a');
     link.download = safeFilename;
-    link.href = canvas.toDataURL('image/png', 1.0);
+    link.href = squareCanvas.toDataURL('image/png', 1.0);
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
@@ -57,26 +194,23 @@ export async function downloadPamphletAsPDF(elementId, poojaTitle = "Pooja_Pamph
       throw new Error("jsPDF લાઇબ્રેરી લોડ થઈ નથી");
     }
 
-    const canvas = await window.html2canvas(element, {
-      scale: 2,
-      useCORS: true,
-      allowTaint: true,
-      backgroundColor: '#FFFDF7',
-      logging: false
-    });
+    const canvas = await captureCardContainer(element, { targetWidth: 900, scale: 2 });
 
     const imgData = canvas.toDataURL('image/jpeg', 0.95);
     const pdf = new jsPDF('p', 'mm', 'a4');
     const pdfWidth = pdf.internal.pageSize.getWidth();
     const pdfHeight = pdf.internal.pageSize.getHeight();
+    const margin = 10;
+    const availWidth = pdfWidth - margin * 2;
+    const availHeight = pdfHeight - margin * 2;
 
     const imgWidth = canvas.width;
     const imgHeight = canvas.height;
-    const ratio = Math.min(pdfWidth / imgWidth, pdfHeight / imgHeight);
+    const ratio = Math.min(availWidth / imgWidth, availHeight / imgHeight);
     const renderWidth = imgWidth * ratio;
     const renderHeight = imgHeight * ratio;
     const xOffset = (pdfWidth - renderWidth) / 2;
-    const yOffset = 10;
+    const yOffset = margin;
 
     pdf.addImage(imgData, 'JPEG', xOffset, yOffset, renderWidth, renderHeight);
     pdf.save(safeFilename);
@@ -86,27 +220,69 @@ export async function downloadPamphletAsPDF(elementId, poojaTitle = "Pooja_Pamph
   }
 }
 
+function formatItemsAsBullets(rawText) {
+  if (!rawText) return '';
+  const items = String(rawText)
+    .split(/[,،;\n]+/)
+    .map(item => item.trim())
+    .filter(Boolean);
+  if (items.length === 0) return '';
+  return items.map(item => `• ${item}`).join('\n');
+}
+
+export function formatPoojaWhatsAppMessage(service, profile) {
+  if (!service) return '';
+
+  const shastrijiName = profile?.name || 'શાસ્ત્રીજી જીતેન્દ્ર જોષી (જીતુભાઈ જોષી)';
+  const shastrijiPhone = profile?.phone || '99252 64929';
+  const descriptionParts = [service.subtitle, service.notes]
+    .map(v => (v || '').trim())
+    .filter(Boolean);
+
+  const sections = [
+    `।। શ્રી ગણેશાય નમઃ ।।`,
+    `🕉️ *${service.title}*`,
+    `📌 *વિભાગ:* ${service.category || 'ધાર્મિક વિધિ'}`,
+    `💰 *દક્ષિણા/કિંમત:* ${service.price || 'દક્ષિણા માટે સંપર્ક કરો'}`
+  ];
+
+  if (descriptionParts.length > 0) {
+    sections.push('', `📖 *વિગત અને મહત્વ:*`, descriptionParts.join('\n'));
+  }
+
+  const pujapoFormatted = formatItemsAsBullets(service.pujapo);
+  if (pujapoFormatted) {
+    sections.push('', `🌿 *પૂજાપો / મુખ્ય સામગ્રી:*`, pujapoFormatted);
+  } else {
+    sections.push('', `🌿 *પૂજાપો / મુખ્ય સામગ્રી:*`, `• સામગ્રી માટે શાસ્ત્રીજીનો સંપર્ક કરો.`);
+  }
+
+  const anajFormatted = formatItemsAsBullets(service.anajNaivedya);
+  if (anajFormatted) {
+    sections.push('', `🌾 *અનાજ અને નૈવેદ્ય (પ્રસાદ):*`, anajFormatted);
+  }
+
+  const taiyariFormatted = formatItemsAsBullets(service.taiyari);
+  if (taiyariFormatted) {
+    sections.push('', `🪔 *મૂર્તિ, વાસણ અને ઘરની તૈયારી:*`, taiyariFormatted);
+  }
+
+  sections.push(
+    '',
+    `----------------------------------`,
+    `🙏 *${shastrijiName}*`,
+    `📞 *સંપર્ક નંબર:* ${shastrijiPhone}`,
+    `કર્મકાંડ, ધાર્મિક, સામાજિક તથા વ્રત વિધાન સંબંધિત આવશ્યક માર્ગદર્શન`
+  );
+
+  return sections.join('\n');
+}
+
 export function shareOnWhatsApp(service, profile) {
   if (!service) return;
 
-  const textLines = [
-    `।। શ્રી ગણેશાય નમઃ ।।`,
-    `🕉️ *${service.title}* 🕉️`,
-    `📌 *વિભાગ:* ${service.category || 'ધાર્મિક વિધિ'}`,
-    `💰 *દક્ષિણા/કિંમત:* ${service.price || 'દક્ષિણા માટે સંપર્ક કરો'}`,
-    ``,
-    `📋 *પૂજાપો / મુખ્ય સામગ્રી:*`,
-    `${service.pujapo || 'સામગ્રી માટે શાસ્ત્રીજીનો સંપર્ક કરો.'}`,
-    ``,
-    service.anajNaivedya ? `🌾 *અનાજ અને નૈવેદ્ય:*\n${service.anajNaivedya}\n` : '',
-    service.taiyari ? `🪔 *મૂર્તિ, વાસણ અને ઘરની તૈયારી:*\n${service.taiyari}\n` : '',
-    `----------------------------------`,
-    `🙏 *શાસ્ત્રીજી:* ${profile.name || 'શાસ્ત્રીજી જીતેન્દ્ર જોષી (જીતુભાઈ જોષી)'}`,
-    `📞 *સંપર્ક નંબર:* ${profile.phone || '99252 64929'}`,
-    `કર્મકાંડ, ધાર્મિક, સામાજિક તથા વ્રત વિધાન સંબંધિત આવશ્યક માર્ગદર્શન`
-  ].filter(Boolean);
-
-  const fullMessage = encodeURIComponent(textLines.join('\n'));
-  const whatsappUrl = `https://api.whatsapp.com/send?text=${fullMessage}`;
-  window.open(whatsappUrl, '_blank');
+  const message = formatPoojaWhatsAppMessage(service, profile);
+  const fullMessage = encodeURIComponent(message);
+  const whatsappUrl = `https://wa.me/?text=${fullMessage}`;
+  window.open(whatsappUrl, '_blank', 'noopener,noreferrer');
 }
