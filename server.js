@@ -1,6 +1,29 @@
 const express = require('express');
 const path = require('path');
 const fs = require('fs');
+const { DbStore } = require('./db-store');
+
+// Load local .env / .env.local without overwriting host environment variables (e.g. Render)
+for (const envFile of ['.env', '.env.local']) {
+  const envPath = path.join(__dirname, envFile);
+  if (fs.existsSync(envPath)) {
+    const lines = fs.readFileSync(envPath, 'utf-8').split(/\r?\n/);
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith('#')) continue;
+      const eqIdx = trimmed.indexOf('=');
+      if (eqIdx <= 0) continue;
+      const key = trimmed.slice(0, eqIdx).trim();
+      let val = trimmed.slice(eqIdx + 1).trim();
+      if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
+        val = val.slice(1, -1);
+      }
+      if (process.env[key] === undefined) {
+        process.env[key] = val;
+      }
+    }
+  }
+}
 
 const app = express();
 const PORT = process.env.PORT ? parseInt(process.env.PORT, 10) : 3000;
@@ -23,29 +46,13 @@ const UPLOADS_DIR = path.join(__dirname, 'assets', 'uploads');
 if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
 if (!fs.existsSync(UPLOADS_DIR)) fs.mkdirSync(UPLOADS_DIR, { recursive: true });
 
-// Helper to read JSON
-function readJson(filePath, defaultValue) {
-  try {
-    if (fs.existsSync(filePath)) {
-      const data = fs.readFileSync(filePath, 'utf-8');
-      return JSON.parse(data);
-    }
-  } catch (err) {
-    console.error(`Error reading ${filePath}:`, err);
-  }
-  return defaultValue;
-}
-
-// Helper to write JSON safely
-function writeJson(filePath, data) {
-  try {
-    fs.writeFileSync(filePath, JSON.stringify(data, null, 2), 'utf-8');
-    return true;
-  } catch (err) {
-    console.error(`Error writing ${filePath}:`, err);
-    return false;
-  }
-}
+// Permanent Database (PostgreSQL via DATABASE_URL) + Local JSON Fallback
+const dbStore = new DbStore({
+  dataDir: DATA_DIR,
+  servicesFile: SERVICES_FILE,
+  profileFile: PROFILE_FILE,
+  uploadsDir: UPLOADS_DIR
+});
 
 // Universal CORS middleware to allow cross-origin requests from VS Code Live Server (port 5500), Vite (port 5173), etc.
 app.use((req, res, next) => {
@@ -67,25 +74,38 @@ app.use('/api', (req, res, next) => {
 });
 
 // 0. Server Status Endpoint (used for real-time heartbeat sync)
-app.get('/api/status', (req, res) => {
-  const services = readJson(SERVICES_FILE, []);
-  const profile = readJson(PROFILE_FILE, {});
-  const serviceIds = services.map(s => s.id).join(',');
-  res.json({
-    status: 'ok',
-    timestamp: Date.now(),
-    servicesCount: services.length,
-    servicesHash: `${services.length}_${serviceIds.slice(0, 50)}`,
-    profileName: profile.name || 'શાસ્ત્રીજી જીતેન્દ્ર જોષી'
-  });
+app.get('/api/status', async (req, res) => {
+  try {
+    const services = await dbStore.getServices();
+    const profile = await dbStore.getProfile();
+    const serviceIds = services.map(s => `${s.id}:${s.updatedAt || s.createdAt || ''}`).join(',');
+    res.json({
+      status: 'ok',
+      timestamp: Date.now(),
+      servicesCount: services.length,
+      servicesHash: `${services.length}_${serviceIds.slice(0, 120)}`,
+      profileName: profile.name || 'શાસ્ત્રીજી જીતેન્દ્ર જોષી',
+      storageMode: dbStore.getStorageMode(),
+      isPersistent: dbStore.isPostgresActive(),
+      isRender: Boolean(process.env.RENDER)
+    });
+  } catch (err) {
+    console.error('Status error:', err);
+    res.status(500).json({ error: 'સ્ટેટસ મેળવવામાં ભૂલ આવી' });
+  }
 });
 
 // ================= API ENDPOINTS ================= //
 
 // 1. Get all Pooja services
-app.get('/api/services', (req, res) => {
-  const services = readJson(SERVICES_FILE, []);
-  res.json(services);
+app.get('/api/services', async (req, res) => {
+  try {
+    const services = await dbStore.getServices();
+    res.json(services);
+  } catch (err) {
+    console.error('Get services error:', err);
+    res.status(500).json({ error: 'પૂજા ડેટા મેળવવામાં ભૂલ આવી' });
+  }
 });
 
 // Server-side deity image resolver
@@ -117,80 +137,84 @@ function resolveServerDeityImage(title = '', category = '') {
 }
 
 // 2. Add new Pooja service
-app.post('/api/services', (req, res) => {
-  const services = readJson(SERVICES_FILE, []);
-  const resolvedThumbnail = req.body.thumbnailUrl || resolveServerDeityImage(req.body.title, req.body.category);
-  const newService = {
-    id: req.body.id || `service_${Date.now()}`,
-    ...req.body,
-    thumbnailUrl: resolvedThumbnail,
-    createdAt: new Date().toISOString()
-  };
-  services.unshift(newService);
-  if (writeJson(SERVICES_FILE, services)) {
-    res.status(201).json(newService);
-  } else {
+app.post('/api/services', async (req, res) => {
+  try {
+    const resolvedThumbnail = req.body.thumbnailUrl || resolveServerDeityImage(req.body.title, req.body.category);
+    const newService = {
+      id: req.body.id || `service_${Date.now()}`,
+      ...req.body,
+      thumbnailUrl: resolvedThumbnail,
+      createdAt: req.body.createdAt || new Date().toISOString()
+    };
+    const saved = await dbStore.addService(newService);
+    res.status(201).json(saved);
+  } catch (err) {
+    console.error('Add service error:', err);
     res.status(500).json({ error: 'ડેટા સેવ કરવામાં ભૂલ આવી' });
   }
 });
 
 // 3. Update existing Pooja service
-app.put('/api/services/:id', (req, res) => {
-  const services = readJson(SERVICES_FILE, []);
-  const index = services.findIndex(s => s.id === req.params.id);
-  if (index === -1) {
-    return res.status(404).json({ error: 'પૂજા મળી નથી' });
-  }
-  const resolvedThumbnail = req.body.thumbnailUrl || services[index].thumbnailUrl || resolveServerDeityImage(req.body.title || services[index].title, req.body.category || services[index].category);
-  const updated = {
-    ...services[index],
-    ...req.body,
-    thumbnailUrl: resolvedThumbnail,
-    id: req.params.id,
-    updatedAt: new Date().toISOString()
-  };
-  services[index] = updated;
-  if (writeJson(SERVICES_FILE, services)) {
+app.put('/api/services/:id', async (req, res) => {
+  try {
+    const existing = await dbStore.getServiceById(req.params.id);
+    if (!existing) {
+      return res.status(404).json({ error: 'પૂજા મળી નથી' });
+    }
+    const resolvedThumbnail =
+      req.body.thumbnailUrl ||
+      existing.thumbnailUrl ||
+      resolveServerDeityImage(req.body.title || existing.title, req.body.category || existing.category);
+
+    const updated = await dbStore.updateService(req.params.id, {
+      ...req.body,
+      thumbnailUrl: resolvedThumbnail
+    });
     res.json(updated);
-  } else {
+  } catch (err) {
+    console.error('Update service error:', err);
     res.status(500).json({ error: 'ડેટા અપડેટ કરવામાં ભૂલ આવી' });
   }
 });
 
 // 4. Delete Pooja service
-app.delete('/api/services/:id', (req, res) => {
-  let services = readJson(SERVICES_FILE, []);
-  const initialLength = services.length;
-  services = services.filter(s => s.id !== req.params.id);
-  if (services.length === initialLength) {
-    return res.status(404).json({ error: 'પૂજા મળી નથી' });
-  }
-  if (writeJson(SERVICES_FILE, services)) {
+app.delete('/api/services/:id', async (req, res) => {
+  try {
+    const deleted = await dbStore.deleteService(req.params.id);
+    if (!deleted) {
+      return res.status(404).json({ error: 'પૂજા મળી નથી' });
+    }
     res.json({ success: true, message: 'પૂજા સફળતાપૂર્વક ડિલીટ થઈ' });
-  } else {
+  } catch (err) {
+    console.error('Delete service error:', err);
     res.status(500).json({ error: 'ડેટા ડિલીટ કરવામાં ભૂલ આવી' });
   }
 });
 
 // 5. Get Shastriji Profile & Settings
-app.get('/api/profile', (req, res) => {
-  const profile = readJson(PROFILE_FILE, {});
-  res.json(profile);
+app.get('/api/profile', async (req, res) => {
+  try {
+    const profile = await dbStore.getProfile();
+    res.json(profile);
+  } catch (err) {
+    console.error('Get profile error:', err);
+    res.status(500).json({ error: 'પ્રોફાઈલ મેળવવામાં ભૂલ આવી' });
+  }
 });
 
 // 6. Update Shastriji Profile & Settings
-app.put('/api/profile', (req, res) => {
-  const current = readJson(PROFILE_FILE, {});
-  const updated = { ...current, ...req.body };
-  if (writeJson(PROFILE_FILE, updated)) {
+app.put('/api/profile', async (req, res) => {
+  try {
+    const updated = await dbStore.updateProfile(req.body);
     res.json(updated);
-  } else {
+  } catch (err) {
+    console.error('Update profile error:', err);
     res.status(500).json({ error: 'પ્રોફાઈલ અપડેટ કરવામાં ભૂલ આવી' });
   }
 });
 
-// 7. Base64 Image Upload API
-app.post('/api/upload', (req, res) => {
+// 7. Base64 Image Upload API (Persistent in PostgreSQL + local uploads fallback)
+app.post('/api/upload', async (req, res) => {
   try {
     const { image, filename } = req.body;
     if (!image) return res.status(400).json({ error: 'ઈમેજ ડેટા મળ્યો નથી' });
@@ -201,18 +225,33 @@ app.post('/api/upload', (req, res) => {
       return res.status(400).json({ error: 'અમાન્ય ઈમેજ ફોર્મેટ' });
     }
 
-    const ext = matches[1].split('/')[1] || 'jpg';
+    const mimeType = matches[1];
+    const ext = mimeType.split('/')[1] || 'jpg';
     const cleanExt = ext === 'jpeg' ? 'jpg' : ext;
     const safeName = filename ? filename.replace(/[^a-zA-Z0-9.-]/g, '_') : `upload_${Date.now()}.${cleanExt}`;
-    const filePath = path.join(UPLOADS_DIR, safeName);
+    const buffer = Buffer.from(matches[2], 'base64');
 
-    fs.writeFileSync(filePath, Buffer.from(matches[2], 'base64'));
-    const relativeUrl = `assets/uploads/${safeName}`;
-
-    res.json({ url: relativeUrl, success: true });
+    const storedUrl = await dbStore.saveMedia(safeName, mimeType, buffer);
+    res.json({ url: storedUrl, success: true });
   } catch (err) {
     console.error('Upload error:', err);
     res.status(500).json({ error: 'ઈમેજ અપલોડ નિષ્ફળ થઈ' });
+  }
+});
+
+// 7b. Serve Persistent Uploaded Media from PostgreSQL / Disk
+app.get('/api/media/:id', async (req, res) => {
+  try {
+    const media = await dbStore.getMedia(req.params.id);
+    if (!media) {
+      return res.status(404).send('Not found');
+    }
+    res.setHeader('Content-Type', media.mimeType);
+    res.setHeader('Cache-Control', 'public, max-age=31536000');
+    res.send(media.content);
+  } catch (err) {
+    console.error('Media fetch error:', err);
+    res.status(500).send('Server error');
   }
 });
 
@@ -329,12 +368,24 @@ app.get('*', (req, res) => {
   res.sendFile(path.join(__dirname, 'index.html'));
 });
 
-const server = app.listen(PORT, '0.0.0.0', () => {
-  console.log(`શાસ્ત્રીજી પોર્ટલ સર્વર લાઈવ છે: http://0.0.0.0:${PORT}`);
+let server = null;
+
+async function startServer() {
+  await dbStore.init();
+  server = app.listen(PORT, '0.0.0.0', () => {
+    console.log(`શાસ્ત્રીજી પોર્ટલ સર્વર લાઈવ છે: http://0.0.0.0:${PORT} [Storage: ${dbStore.getStorageMode()}]`);
+  });
+}
+
+startServer().catch(err => {
+  console.error('Server startup error:', err);
+  process.exit(1);
 });
 
 process.on('SIGTERM', () => {
   console.log('SIGTERM signal received: closing HTTP server');
-  server.close(() => console.log('HTTP server closed'));
+  if (server) {
+    server.close(() => console.log('HTTP server closed'));
+  }
 });
 

@@ -19,7 +19,8 @@
   "author": "Yash Joshi",
   "license": "ISC",
   "dependencies": {
-    "express": "^4.19.2"
+    "express": "^4.19.2",
+    "pg": "^8.23.1"
   },
   "engines": {
     "node": ">=18.0.0"

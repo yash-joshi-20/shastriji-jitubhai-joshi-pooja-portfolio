@@ -7,7 +7,7 @@ import { db, resolveDeityImage } from './db.js';
 import { CATEGORIES, toGujaratiNumber } from './data.js';
 import { ICONS } from './icons.js';
 import { adminPanel } from './admin.js';
-import { downloadPamphletAsImage, downloadPamphletAsPDF, shareOnWhatsApp } from './pamphlet-export.js';
+import { shareOnWhatsApp, sharePamphletImageOnWhatsApp } from './pamphlet-export.js';
 
 class App {
   constructor() {
@@ -265,19 +265,21 @@ class App {
       }
     });
 
+    const withButtonBusy = async (btn, busyLabel, fn) => {
+      if (!btn || btn.disabled) return;
+      const labelEl = btn.querySelector('.btn-text');
+      const originalText = labelEl ? labelEl.textContent : '';
+      btn.disabled = true;
+      if (labelEl) labelEl.textContent = busyLabel;
+      try {
+        await fn();
+      } finally {
+        btn.disabled = false;
+        if (labelEl) labelEl.textContent = originalText;
+      }
+    };
+
     // Modal action buttons
-    document.getElementById('downloadImgBtn')?.addEventListener('click', () => {
-      if (this.activePamphletService) {
-        downloadPamphletAsImage('pamphletCanvas', this.activePamphletService.title);
-      }
-    });
-
-    document.getElementById('downloadPdfBtn')?.addEventListener('click', () => {
-      if (this.activePamphletService) {
-        downloadPamphletAsPDF('pamphletCanvas', this.activePamphletService.title);
-      }
-    });
-
     document.getElementById('shareWhatsappBtn')?.addEventListener('click', (e) => {
       if (this.activePamphletService && this.profile && (!e.currentTarget.href || e.currentTarget.href.endsWith('#'))) {
         e.preventDefault();
@@ -285,9 +287,16 @@ class App {
       }
     });
 
-    document.getElementById('shareSamagriWhatsappBtn')?.addEventListener('click', () => {
+    document.getElementById('shareSamagriWhatsappBtn')?.addEventListener('click', (e) => {
       if (this.activePamphletService) {
-        shareOnWhatsApp(this.activePamphletService, this.profile);
+        withButtonBusy(e.currentTarget, 'ફોટો શેર તૈયાર થાય છે...', () =>
+          sharePamphletImageOnWhatsApp(
+            'pamphletCanvas',
+            this.activePamphletService,
+            this.profile,
+            (msg) => adminPanel.showToast(msg)
+          )
+        );
       }
     });
 
