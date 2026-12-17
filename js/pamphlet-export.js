@@ -146,32 +146,115 @@ function composeSquareCanvas(sourceCanvas, paddingRatio = 0.06, minPadding = 96)
   return squareCanvas;
 }
 
-export async function downloadPamphletAsImage(elementId, poojaTitle = "Pooja_Pamphlet") {
+function getSafeFilename(poojaTitle, ext) {
+  const cleanTitle = (poojaTitle || "Pooja_Pamphlet").replace(/[^a-zA-Z0-9\u0A80-\u0AFF]/g, '_');
+  return `${cleanTitle}_Pamphlet.${ext}`;
+}
+
+function canvasToPngBlob(canvas) {
+  return new Promise((resolve, reject) => {
+    canvas.toBlob(
+      blob => {
+        if (blob) resolve(blob);
+        else reject(new Error("PNG બ્લોબ બનાવવામાં નિષ્ફળ"));
+      },
+      'image/png',
+      1.0
+    );
+  });
+}
+
+function triggerBlobDownload(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.download = filename;
+  link.href = url;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  setTimeout(() => URL.revokeObjectURL(url), 1500);
+}
+
+/**
+ * 1:1 ચોરસ પેમ્ફ્લેટ PNG Blob તૈયાર કરો (ડાઉનલોડ અને WhatsApp શેર બંને માટે સમાન ઈમેજ)
+ */
+export async function generateSquarePamphletBlob(elementId) {
   const element = document.getElementById(elementId);
   if (!element) {
-    alert("પેમ્ફ્લેટ મળ્યું નથી");
-    return;
+    throw new Error("પેમ્ફ્લેટ મળ્યું નથી");
+  }
+  if (!window.html2canvas) {
+    throw new Error("html2canvas લાઇબ્રેરી લોડ થઈ નથી");
   }
 
-  const safeFilename = `${poojaTitle.replace(/[^a-zA-Z0-9\u0A80-\u0AFF]/g, '_')}_Pamphlet.png`;
+  const cardCanvas = await captureCardContainer(element, { targetWidth: 960, scale: 2 });
+  const squareCanvas = composeSquareCanvas(cardCanvas, 0.06, 96);
+  const blob = await canvasToPngBlob(squareCanvas);
+  return { blob, squareCanvas };
+}
+
+export async function downloadPamphletAsImage(elementId, poojaTitle = "Pooja_Pamphlet") {
+  const safeFilename = getSafeFilename(poojaTitle, 'png');
 
   try {
-    if (!window.html2canvas) {
-      throw new Error("html2canvas લાઇબ્રેરી લોડ થઈ નથી");
-    }
-
-    const cardCanvas = await captureCardContainer(element, { targetWidth: 960, scale: 2 });
-    const squareCanvas = composeSquareCanvas(cardCanvas, 0.06, 96);
-
-    const link = document.createElement('a');
-    link.download = safeFilename;
-    link.href = squareCanvas.toDataURL('image/png', 1.0);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
+    const { blob } = await generateSquarePamphletBlob(elementId);
+    triggerBlobDownload(blob, safeFilename);
   } catch (error) {
     console.error("ઈમેજ ડાઉનલોડ કરવામાં ખામી:", error);
     alert("ફોટો બનાવવામાં સમસ્યા આવી. કૃપા કરીને ફરી પ્રયાસ કરો.");
+  }
+}
+
+export async function sharePamphletImageOnWhatsApp(elementId, service, profile, notifyFn = null) {
+  const poojaTitle = service?.title || "Pooja_Pamphlet";
+  const safeFilename = getSafeFilename(poojaTitle, 'png');
+
+  try {
+    const { blob } = await generateSquarePamphletBlob(elementId);
+    const file = new File([blob], safeFilename, { type: 'image/png' });
+
+    // ૧. મોબાઈલ અને સપોર્ટેડ બ્રાઉઝરમાં સીધી PNG ઈમેજ ફાઈલ શેર કરો (Web Share API)
+    if (navigator.share && navigator.canShare && navigator.canShare({ files: [file] })) {
+      try {
+        await navigator.share({
+          files: [file],
+          title: poojaTitle
+        });
+        return;
+      } catch (shareErr) {
+        if (shareErr && shareErr.name === 'AbortError') {
+          return;
+        }
+        // અન્ય શેર એરર હોય તો નીચેના ડેસ્કટોપ ફોલબેક પર જાઓ
+      }
+    }
+
+    // ૨. ડેસ્કટોપ ફોલબેક: ઈમેજ ક્લિપબોર્ડમાં કોપી + PNG ડાઉનલોડ + WhatsApp વેબ ખોલો
+    let copiedToClipboard = false;
+    if (navigator.clipboard && window.ClipboardItem) {
+      try {
+        await navigator.clipboard.write([new window.ClipboardItem({ 'image/png': blob })]);
+        copiedToClipboard = true;
+      } catch (clipErr) {
+        copiedToClipboard = false;
+      }
+    }
+
+    triggerBlobDownload(blob, safeFilename);
+
+    const msg = copiedToClipboard
+      ? 'ફોટો કોપી અને ડાઉનલોડ થઈ ગયો છે! હવે WhatsApp ચેટમાં Paste (Ctrl+V) કરીને મોકલો.'
+      : 'ફોટો ડાઉનલોડ થઈ ગયો છે! હવે WhatsApp માં જઈને આ ફોટો અટેચ કરીને શેર કરો.';
+    if (typeof notifyFn === 'function') {
+      notifyFn(msg);
+    } else {
+      alert(msg);
+    }
+
+    window.open('https://web.whatsapp.com/', '_blank', 'noopener,noreferrer');
+  } catch (error) {
+    console.error("ઈમેજ શેર કરવામાં ખામી:", error);
+    alert("ફોટો શેર કરવામાં સમસ્યા આવી. કૃપા કરીને ફરી પ્રયાસ કરો.");
   }
 }
 

@@ -21,6 +21,9 @@
 
   <!-- Client-Side OCR Engine (Zero AI / Zero LLM) -->
   <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js" defer></script>
+
+  <!-- Export Library (html2canvas) -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js" defer></script>
 </head>
 <body class="admin-page-body">
 
@@ -112,6 +115,7 @@
     import { ICONS } from './js/icons.js';
     import { mountCardGenerator } from './js/card-generator.js';
     import { openScannerModal } from './js/image-scanner.js';
+    import { sharePamphletImageOnWhatsApp } from './js/pamphlet-export.js';
 
     class StandaloneAdmin {
       constructor() {
@@ -149,11 +153,19 @@
 
       async checkServerStatus() {
         const pillText = document.getElementById('adminServerStatusText');
+        const pill = document.getElementById('adminServerPill');
         try {
           const res = await apiFetch(`/api/status?t=${Date.now()}`, { cache: 'no-store' });
           if (res.ok) {
             const data = await res.json();
-            if (pillText) pillText.textContent = `લાઈવ સર્વર (${data.servicesCount || 'ડેટા'} સક્રિય)`;
+            if (data.isPersistent) {
+              if (pillText) pillText.textContent = `પરમનન્ટ ડેટાબેઝ સક્રિય (${data.servicesCount || 0} પૂજા)`;
+            } else if (data.isRender) {
+              if (pillText) pillText.textContent = `ટેમ્પરરી સ્ટોરેજ (${data.servicesCount || 0}) — DATABASE_URL જરૂરી`;
+              if (pill) pill.style.borderColor = '#D97706';
+            } else {
+              if (pillText) pillText.textContent = `લાઈવ સર્વર JSON (${data.servicesCount || 0} પૂજા)`;
+            }
           } else {
             if (pillText) pillText.textContent = 'સ્થાનિક સ્ટોરેજ સક્રિય';
           }
@@ -1454,66 +1466,111 @@
       }
 
       /* -------------------------------------------------------------
-         ૭. પેમ્ફ્લેટ પ્રીવ્યૂ મોડલ (Quick Pamphlet Modal with Vector Icons)
+         ૭. પેમ્ફ્લેટ પ્રીવ્યૂ મોડલ (Quick Pamphlet Modal with Export & Share)
          ------------------------------------------------------------- */
-      openPreviewModal(service) {
+      async openPreviewModal(service) {
         const overlay = document.getElementById('previewModalOverlay');
         const titleEl = document.getElementById('previewModalTitle');
         const bodyEl = document.getElementById('previewModalBody');
         if (!overlay || !titleEl || !bodyEl || !service) return;
 
+        const profile = await db.getProfile().catch(() => null);
         titleEl.innerHTML = `${ICONS.scroll} <span>પેમ્ફ્લેટ પ્રીવ્યૂ: ${service.title}</span>`;
 
-        const pujapoList = (service.pujapo || '')
-          .split(/[,;\n]+/)
-          .map(i => i.trim())
-          .filter(Boolean)
-          .map(i => `<li style="padding: 0.3rem 0; color: #2D1A10; display: flex; align-items: flex-start; gap: 0.45rem;"><span style="color: #D97706; margin-top: 2px;">${ICONS.check}</span><span>${i}</span></li>`)
-          .join('');
+        const splitItems = (raw) => (raw || '').split(/[,،;\n]+/).map(i => i.trim()).filter(Boolean);
+        const pujapoItems = splitItems(service.pujapo);
+        const anajItems = splitItems(service.anajNaivedya);
+        const taiyariItems = splitItems(service.taiyari);
 
         bodyEl.innerHTML = `
-          <div style="text-align: center; margin-bottom: 1.25rem;">
-            <div style="font-size: 1.5rem; font-weight: 800; color: #8B1E0F;">${service.title}</div>
-            <div style="font-size: 0.9rem; color: #6B5446; margin-top: 0.25rem;">વિભાગ: <strong>${service.category}</strong> • ${service.badge || 'ધાર્મિક વિધિ'}</div>
+          <div id="adminPamphletCanvas" class="pamphlet-canvas-wrapper">
+            <div class="pamphlet-header">
+              <div class="pamphlet-om-badge"><span>🕉️</span></div>
+              <div class="pamphlet-shree-ganesh">।। શ્રી ગણેશાય નમઃ ।।</div>
+              <h2 class="pamphlet-title">${service.title}</h2>
+              <p class="pamphlet-subtitle">${service.subtitle || 'શાસ્ત્રોક્ત વિધિવત પૂજા માર્ગદર્શિકા'}</p>
+              <div class="pamphlet-meta-chips">
+                <span class="pamphlet-chip"><span>🏷️</span> <span>વિભાગ: ${service.category}</span></span>
+                <span class="pamphlet-chip"><span>✨</span> <span>${service.badge || 'સાત્વિક સંસ્કાર'}</span></span>
+                <span class="pamphlet-chip"><span>🪙</span> <span>${service.price || 'દક્ષિણા માટે સંપર્ક કરો'}</span></span>
+              </div>
+              <div class="pamphlet-hero-banner">
+                <img src="${service.thumbnailUrl || 'assets/images/card-ganesh.png'}" alt="${service.title}" class="pamphlet-hero-thumb">
+                <div class="pamphlet-hero-meta">
+                  <div class="pamphlet-hero-heading">${service.title} - સંપૂર્ણ સામગ્રી સૂચિ</div>
+                  <div class="pamphlet-hero-sub">${profile?.name || 'શાસ્ત્રીજી જીતેન્દ્ર જોષી (જીતુભાઈ જોષી)'} દ્વારા પ્રમાણિત યાદી</div>
+                </div>
+              </div>
+            </div>
+
+            <div class="pamphlet-section highlight-pujapo">
+              <div class="pamphlet-section-title">
+                <span class="sec-icon">🌿</span>
+                <span>પૂજાપો / મુખ્ય સામગ્રી (${pujapoItems.length} આવશ્યક વસ્તુઓ) :</span>
+              </div>
+              <div class="pamphlet-items-container">
+                ${pujapoItems.map(item => `<span class="pamphlet-item-pill"><span class="pill-bullet">✦</span><span>${item}</span></span>`).join('') || '<span>સામગ્રી ઉપલબ્ધ નથી.</span>'}
+              </div>
+            </div>
+
+            ${anajItems.length > 0 ? `
+              <div class="pamphlet-section highlight-grains">
+                <div class="pamphlet-section-title">
+                  <span class="sec-icon">🌾</span>
+                  <span>અનાજ અને પવિત્ર નૈવેદ્ય (પ્રસાદ) :</span>
+                </div>
+                <div class="pamphlet-items-container">
+                  ${anajItems.map(item => `<span class="pamphlet-item-pill pill-amber"><span class="pill-bullet">✦</span><span>${item}</span></span>`).join('')}
+                </div>
+              </div>
+            ` : ''}
+
+            ${taiyariItems.length > 0 ? `
+              <div class="pamphlet-section highlight-prep">
+                <div class="pamphlet-section-title">
+                  <span class="sec-icon">🪔</span>
+                  <span>મૂર્તિ, વાસણ અને ઘરની તૈયારી :</span>
+                </div>
+                <div class="pamphlet-items-container">
+                  ${taiyariItems.map(item => `<span class="pamphlet-item-pill pill-saffron"><span class="pill-bullet">✦</span><span>${item}</span></span>`).join('')}
+                </div>
+              </div>
+            ` : ''}
+
+            ${service.notes ? `
+              <div class="pamphlet-notes-box">
+                <span class="notes-quote-mark">“</span>
+                <span>${service.notes}</span>
+                <span class="notes-quote-mark">”</span>
+              </div>
+            ` : ''}
+
+            <div class="pamphlet-footer">
+              <div class="pamphlet-seal-ornament">❖ ૐ ❖</div>
+              <div class="pamphlet-shastriji-info">${profile?.name || 'શાસ્ત્રીજી જીતેન્દ્ર જોષી (જીતુભાઈ જોષી)'}</div>
+              <div class="pamphlet-phone-info">પવિત્ર સંપર્ક: 📞 ${profile?.phone || '99252 64929'}</div>
+              <div class="pamphlet-tagline">કર્મકાંડ • ધાર્મિક • સામાજિક • વ્રત વિધાન સંબંધિત આવશ્યક માર્ગદર્શન</div>
+            </div>
           </div>
 
-          <div style="background: #FFFDF7; border: 1.5px solid #EAD8C2; border-radius: 12px; padding: 1.25rem; margin-bottom: 1.25rem;">
-            <div style="font-weight: 800; color: #8B1E0F; font-size: 1.05rem; margin-bottom: 0.5rem; border-bottom: 1px solid #FDE68A; padding-bottom: 0.35rem; display: flex; align-items: center; gap: 0.45rem;">
-              ${ICONS.list}
-              <span>૧. પૂજાપો / મુખ્ય સામગ્રી લિસ્ટ</span>
-            </div>
-            <ul style="list-style: none; padding: 0; margin: 0; line-height: 1.6;">
-              ${pujapoList || '<li>સામગ્રી ઉપલબ્ધ નથી.</li>'}
-            </ul>
-          </div>
-
-          ${service.anajNaivedya ? `
-            <div style="background: #FFFDF7; border: 1.5px solid #EAD8C2; border-radius: 12px; padding: 1.25rem; margin-bottom: 1.25rem;">
-              <div style="font-weight: 800; color: #8B1E0F; font-size: 1.05rem; margin-bottom: 0.5rem; border-bottom: 1px solid #FDE68A; padding-bottom: 0.35rem; display: flex; align-items: center; gap: 0.45rem;">
-                ${ICONS.diya}
-                <span>૨. અનાજ અને નૈવેદ્ય</span>
-              </div>
-              <div style="color: #2D1A10; line-height: 1.6;">${service.anajNaivedya}</div>
-            </div>
-          ` : ''}
-
-          ${service.taiyari ? `
-            <div style="background: #FFFDF7; border: 1.5px solid #EAD8C2; border-radius: 12px; padding: 1.25rem; margin-bottom: 1.25rem;">
-              <div style="font-weight: 800; color: #8B1E0F; font-size: 1.05rem; margin-bottom: 0.5rem; border-bottom: 1px solid #FDE68A; padding-bottom: 0.35rem; display: flex; align-items: center; gap: 0.45rem;">
-                ${ICONS.scroll}
-                <span>૩. વાસણ અને ઘરની તૈયારી</span>
-              </div>
-              <div style="color: #2D1A10; line-height: 1.6;">${service.taiyari}</div>
-            </div>
-          ` : ''}
-
-          <div style="text-align: center; margin-top: 1.5rem;">
-            <button class="admin-btn-primary" onclick="window.print()" style="margin: 0 auto;">
+          <div class="modal-actions-bar" style="margin-top: 1rem;">
+            <button type="button" class="btn btn-whatsapp-share" id="adminPreviewShareImgBtn">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="18" cy="5" r="3"></circle><circle cx="6" cy="12" r="3"></circle><circle cx="18" cy="19" r="3"></circle><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"></line><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"></line></svg>
+              <span class="btn-text">ફોટો શેર (WhatsApp)</span>
+            </button>
+            <button type="button" class="btn btn-call" id="adminPreviewPrintBtn">
               ${ICONS.printer}
-              <span>પેમ્ફ્લેટ પ્રિન્ટ / સેવ કરો</span>
+              <span class="btn-text">પેમ્ફ્લેટ પ્રિન્ટ</span>
             </button>
           </div>
         `;
+
+        document.getElementById('adminPreviewShareImgBtn')?.addEventListener('click', () => {
+          sharePamphletImageOnWhatsApp('adminPamphletCanvas', service, profile, (msg) => this.showToast(msg));
+        });
+        document.getElementById('adminPreviewPrintBtn')?.addEventListener('click', () => {
+          window.print();
+        });
 
         overlay.style.display = 'flex';
       }

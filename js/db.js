@@ -95,6 +95,10 @@ class DatabaseManager {
     this.init();
   }
 
+  computeServicesHash(list = []) {
+    return `${list.length}_${list.map(s => `${s.id}:${s.updatedAt || s.createdAt || ''}`).join(',').slice(0, 120)}`;
+  }
+
   setupRealtimeListeners() {
     // ૧. બ્રોડકાસ્ટ ચેનલ લિસનર (જ્યારે એડમિનમાં સેવ થાય, ત્યારે ઇન્ડેક્સ ટેબ આપમેળે અપડેટ થાય)
     if (syncChannel) {
@@ -293,7 +297,7 @@ class DatabaseManager {
       try { syncChannel.postMessage({ type: 'PROFILE_UPDATED', profile: merged }); } catch (e) {}
     }
 
-    // Save to Server JSON via API
+    // Save to Server Database via API (Primary Permanent Store)
     try {
       const res = await apiFetch('/api/profile', {
         method: 'PUT',
@@ -306,8 +310,11 @@ class DatabaseManager {
         localStorage.setItem(STORAGE_KEYS.PROFILE, JSON.stringify(serverData));
         return serverData;
       }
+      const errBody = await res.json().catch(() => ({}));
+      throw new Error(errBody.error || `સર્વર એરર (${res.status})`);
     } catch (err) {
-      console.warn('સર્વર સેવ એરર (સ્થાનિક સેવ સફળ):', err);
+      if (err.message && err.message.startsWith('સર્વર એરર')) throw err;
+      console.warn('સર્વર કનેક્ટ ન થયું (સ્થાનિક સેવ સફળ):', err);
     }
     return merged;
   }
@@ -321,7 +328,7 @@ class DatabaseManager {
         const data = await res.json();
         if (Array.isArray(data)) {
           this.cachedServices = data;
-          this.lastServicesHash = `${data.length}_${data.map(s => s.id).join(',').slice(0, 50)}`;
+          this.lastServicesHash = this.computeServicesHash(data);
           try {
             localStorage.setItem(STORAGE_KEYS.SERVICES, JSON.stringify(data));
             localStorage.setItem(STORAGE_KEYS.LAST_SYNC, Date.now().toString());
@@ -398,7 +405,7 @@ class DatabaseManager {
     // Prepend new service at index 0 so it immediately appears first
     const updatedList = [newService, ...current.filter(s => s.id !== newId)];
     this.cachedServices = updatedList;
-    this.lastServicesHash = `${updatedList.length}_${updatedList.map(s => s.id).join(',').slice(0, 50)}`;
+    this.lastServicesHash = this.computeServicesHash(updatedList);
 
     try {
       localStorage.setItem(STORAGE_KEYS.SERVICES, JSON.stringify(updatedList));
@@ -419,7 +426,7 @@ class DatabaseManager {
       } catch (e) {}
     }
 
-    // Save to Server JSON via API
+    // Save to Server Database via API (Primary Permanent Store)
     try {
       const res = await apiFetch('/api/services', {
         method: 'POST',
@@ -428,10 +435,21 @@ class DatabaseManager {
       });
       if (res.ok) {
         const saved = await res.json();
+        const syncedList = [saved, ...current.filter(s => s.id !== saved.id)];
+        this.cachedServices = syncedList;
+        this.lastServicesHash = this.computeServicesHash(syncedList);
+        try {
+          localStorage.setItem(STORAGE_KEYS.SERVICES, JSON.stringify(syncedList));
+          localStorage.setItem(STORAGE_KEYS.LAST_SYNC, Date.now().toString());
+        } catch (e) {}
+        this.notifyServicesSubscribers(syncedList);
         return saved;
       }
+      const errBody = await res.json().catch(() => ({}));
+      throw new Error(errBody.error || `સર્વર એરર (${res.status})`);
     } catch (err) {
-      console.warn('સર્વર સેવ એરર (સ્થાનિક સેવ સફળ):', err);
+      if (err.message && (err.message.includes('સર્વર') || err.message.includes('ડેટા'))) throw err;
+      console.warn('સર્વર કનેક્ટ ન થયું (સ્થાનિક સેવ સફળ):', err);
     }
     return newService;
   }
@@ -462,7 +480,7 @@ class DatabaseManager {
     const updatedList = [...current];
     updatedList[index] = updated;
     this.cachedServices = updatedList;
-    this.lastServicesHash = `${updatedList.length}_${updatedList.map(s => s.id).join(',').slice(0, 50)}`;
+    this.lastServicesHash = this.computeServicesHash(updatedList);
 
     try {
       localStorage.setItem(STORAGE_KEYS.SERVICES, JSON.stringify(updatedList));
@@ -483,7 +501,7 @@ class DatabaseManager {
       } catch (e) {}
     }
 
-    // Save to Server JSON via API
+    // Save to Server Database via API (Primary Permanent Store)
     try {
       const res = await apiFetch(`/api/services/${encodeURIComponent(id)}`, {
         method: 'PUT',
@@ -492,10 +510,22 @@ class DatabaseManager {
       });
       if (res.ok) {
         const saved = await res.json();
+        const syncedList = [...updatedList];
+        syncedList[index] = saved;
+        this.cachedServices = syncedList;
+        this.lastServicesHash = this.computeServicesHash(syncedList);
+        try {
+          localStorage.setItem(STORAGE_KEYS.SERVICES, JSON.stringify(syncedList));
+          localStorage.setItem(STORAGE_KEYS.LAST_SYNC, Date.now().toString());
+        } catch (e) {}
+        this.notifyServicesSubscribers(syncedList);
         return saved;
       }
+      const errBody = await res.json().catch(() => ({}));
+      throw new Error(errBody.error || `સર્વર એરર (${res.status})`);
     } catch (err) {
-      console.warn('સર્વર સેવ એરર (સ્થાનિક સેવ સફળ):', err);
+      if (err.message && (err.message.includes('સર્વર') || err.message.includes('ડેટા'))) throw err;
+      console.warn('સર્વર કનેક્ટ ન થયું (સ્થાનિક સેવ સફળ):', err);
     }
     return updated;
   }
@@ -505,7 +535,7 @@ class DatabaseManager {
     let current = await this.getServices();
     const updatedList = current.filter(s => s.id !== id);
     this.cachedServices = updatedList;
-    this.lastServicesHash = `${updatedList.length}_${updatedList.map(s => s.id).join(',').slice(0, 50)}`;
+    this.lastServicesHash = this.computeServicesHash(updatedList);
 
     try {
       localStorage.setItem(STORAGE_KEYS.SERVICES, JSON.stringify(updatedList));
@@ -526,12 +556,17 @@ class DatabaseManager {
       } catch (e) {}
     }
 
-    // Delete on Server JSON via API
+    // Delete on Server Database via API
     try {
-      await apiFetch(`/api/services/${encodeURIComponent(id)}`, {
+      const res = await apiFetch(`/api/services/${encodeURIComponent(id)}`, {
         method: 'DELETE'
       });
+      if (!res.ok && res.status !== 404) {
+        const errBody = await res.json().catch(() => ({}));
+        throw new Error(errBody.error || `સર્વર એરર (${res.status})`);
+      }
     } catch (err) {
+      if (err.message && (err.message.includes('સર્વર') || err.message.includes('ડેટા'))) throw err;
       console.warn('સર્વર ડિલીટ એરર:', err);
     }
     return true;
