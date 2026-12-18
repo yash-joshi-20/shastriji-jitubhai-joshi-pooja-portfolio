@@ -9,6 +9,113 @@ import { ICONS } from './icons.js';
 import { mountCardGenerator } from './card-generator.js';
 import { openScannerModal } from './image-scanner.js';
 
+/**
+ * કસ્ટમ ગુજરાતી ડિલીટ કન્ફર્મેશન મોડલ (window.confirm ની જગ્યાએ)
+ * @param {{ service: Object, onConfirm: () => Promise<void>, onError?: (err: Error) => void }} opts
+ */
+export function openDeleteConfirmDialog({ service, onConfirm, onError } = {}) {
+  let overlay = document.getElementById('deleteConfirmModalOverlay');
+  if (!overlay) {
+    overlay = document.createElement('div');
+    overlay.id = 'deleteConfirmModalOverlay';
+    overlay.className = 'delete-confirm-overlay';
+    overlay.setAttribute('role', 'dialog');
+    overlay.setAttribute('aria-modal', 'true');
+    overlay.setAttribute('aria-labelledby', 'deleteConfirmModalTitle');
+    overlay.innerHTML = `
+      <div class="delete-confirm-card">
+        <div class="delete-confirm-icon-wrap" aria-hidden="true">
+          ${ICONS.trash}
+        </div>
+        <h3 class="delete-confirm-title" id="deleteConfirmModalTitle">પૂજા કાયમી ધોરણે કાઢી નાખવી છે?</h3>
+        <div class="delete-confirm-pooja-pill" id="deleteConfirmPoojaTitle"></div>
+        <p class="delete-confirm-warning">
+          આ પૂજા લાઈવ વેબસાઈટ અને Supabase ડેટાબેઝમાંથી કાયમી ધોરણે દૂર થઈ જશે. આ ક્રિયા પાછી ખેંચી શકાશે નહીં.
+        </p>
+        <div class="delete-confirm-error" id="deleteConfirmErrorMsg" role="alert"></div>
+        <div class="delete-confirm-actions">
+          <button type="button" class="delete-btn-cancel" id="deleteModalCancelBtn">
+            ${ICONS.close}
+            <span>રદ કરો</span>
+          </button>
+          <button type="button" class="delete-btn-confirm" id="deleteModalConfirmBtn">
+            ${ICONS.trash}
+            <span>હા, કાઢી નાખો</span>
+          </button>
+        </div>
+      </div>
+    `;
+    document.body.appendChild(overlay);
+  }
+
+  const titleEl = document.getElementById('deleteConfirmPoojaTitle');
+  const errEl = document.getElementById('deleteConfirmErrorMsg');
+  const cancelBtn = document.getElementById('deleteModalCancelBtn');
+  const confirmBtn = document.getElementById('deleteModalConfirmBtn');
+
+  if (titleEl) titleEl.textContent = service?.title || 'આ પૂજા';
+  if (errEl) {
+    errEl.textContent = '';
+    errEl.style.display = 'none';
+  }
+
+  let isDeleting = false;
+  const resetButtons = () => {
+    cancelBtn.disabled = false;
+    confirmBtn.disabled = false;
+    confirmBtn.innerHTML = `${ICONS.trash} <span>હા, કાઢી નાખો</span>`;
+  };
+  resetButtons();
+
+  const closeModal = () => {
+    if (isDeleting) return;
+    overlay.classList.remove('active');
+    document.removeEventListener('keydown', onEsc);
+  };
+
+  const onEsc = (e) => {
+    if (e.key === 'Escape') closeModal();
+  };
+
+  cancelBtn.onclick = closeModal;
+  overlay.onclick = (e) => {
+    if (e.target === overlay) closeModal();
+  };
+  document.addEventListener('keydown', onEsc);
+
+  confirmBtn.onclick = async () => {
+    if (isDeleting) return;
+    isDeleting = true;
+    cancelBtn.disabled = true;
+    confirmBtn.disabled = true;
+    confirmBtn.innerHTML = `<span>કાઢી રહ્યા છીએ...</span>`;
+    if (errEl) {
+      errEl.textContent = '';
+      errEl.style.display = 'none';
+    }
+
+    try {
+      await onConfirm();
+      isDeleting = false;
+      closeModal();
+    } catch (err) {
+      isDeleting = false;
+      resetButtons();
+      const errMsg = err?.message || 'પૂજા કાઢી નાખવામાં ભૂલ આવી. કૃપા કરીને ફરી પ્રયાસ કરો.';
+      if (errEl) {
+        errEl.textContent = errMsg;
+        errEl.style.display = 'block';
+      }
+      if (typeof onError === 'function') {
+        onError(err);
+      }
+    }
+  };
+
+  overlay.classList.add('active');
+  cancelBtn.focus();
+}
+
 class AdminPanel {
   constructor() {
     this.isAuthenticated = false;
@@ -60,20 +167,22 @@ class AdminPanel {
     document.body.style.overflow = '';
   }
 
-  showToast(message) {
+  showToast(message, type = 'success') {
     const container = document.getElementById('toastContainer');
     if (!container) return;
 
     const toast = document.createElement('div');
-    toast.className = 'toast';
-    toast.innerHTML = `<span style="display:inline-flex;align-items:center;color:#D97706;">${ICONS.diya}</span> <span>${message}</span>`;
+    toast.className = type === 'error' ? 'toast toast-error' : 'toast';
+    const iconSvg = type === 'error' ? ICONS.close : ICONS.diya;
+    const iconColor = type === 'error' ? '#FFFFFF' : '#D97706';
+    toast.innerHTML = `<span style="display:inline-flex;align-items:center;color:${iconColor};">${iconSvg}</span> <span>${message}</span>`;
     container.appendChild(toast);
 
     setTimeout(() => {
       toast.style.opacity = '0';
       toast.style.transition = 'opacity 0.3s ease';
       setTimeout(() => toast.remove(), 300);
-    }, 3500);
+    }, type === 'error' ? 5000 : 3500);
   }
 
   async openPinModal() {
@@ -500,13 +609,18 @@ class AdminPanel {
       btn.addEventListener('click', async (e) => {
         const id = e.currentTarget.dataset.id;
         const srv = await db.getServiceById(id);
-        const confirmDelete = confirm(`શું આપ ખરેખર "${srv?.title || 'આ પૂજા'}" કાઢી નાખવા માંગો છો?`);
-        if (confirmDelete) {
-          await db.deleteService(id);
-          this.showToast('પૂજા સફળતાપૂર્વક કાઢી નાખવામાં આવી.');
-          if (this.onDataChangeCallback) this.onDataChangeCallback();
-          this.renderServicesList();
-        }
+        openDeleteConfirmDialog({
+          service: srv || { id, title: 'આ પૂજા' },
+          onConfirm: async () => {
+            await db.deleteService(id);
+            this.showToast('પૂજા સફળતાપૂર્વક કાઢી નાખવામાં આવી.');
+            if (this.onDataChangeCallback) this.onDataChangeCallback();
+            await this.renderServicesList();
+          },
+          onError: (err) => {
+            this.showToast(err?.message || 'પૂજા કાઢી નાખવામાં ભૂલ આવી.', 'error');
+          }
+        });
       });
     });
   }

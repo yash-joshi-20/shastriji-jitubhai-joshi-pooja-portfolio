@@ -126,6 +126,14 @@ class DbStore {
         );
       `);
 
+      await this.pool.query(`
+        CREATE TABLE IF NOT EXISTS db_meta (
+          key TEXT PRIMARY KEY,
+          value TEXT NOT NULL,
+          updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );
+      `);
+
       await this.seedIfEmpty();
       this.pgReady = true;
       this.storageMode = 'postgres';
@@ -141,15 +149,41 @@ class DbStore {
     }
   }
 
+  async markSeededFlag(key) {
+    if (!this.pool) return;
+    await this.pool.query(
+      `INSERT INTO db_meta (key, value, updated_at)
+       VALUES ($1, $2, NOW())
+       ON CONFLICT (key) DO NOTHING`,
+      [key, new Date().toISOString()]
+    );
+  }
+
+  async hasSeededFlag(key) {
+    if (!this.pool) return false;
+    const res = await this.pool.query('SELECT 1 FROM db_meta WHERE key = $1', [key]);
+    return res.rowCount > 0;
+  }
+
   async seedIfEmpty() {
     if (!this.pool) return;
 
     const srvCountRes = await this.pool.query('SELECT COUNT(*)::int AS cnt FROM pooja_services');
     const profCountRes = await this.pool.query('SELECT COUNT(*)::int AS cnt FROM shastriji_profile');
-    if (srvCountRes.rows[0].cnt === 0 || profCountRes.rows[0].cnt === 0) {
+    const servicesAlreadySeeded = await this.hasSeededFlag('services_seeded_v1');
+
+    // જો પહેલેથી જ ડેટાબેઝમાં પૂજાઓ હોય તો ફ્લેગ માર્ક કરી દો જેથી ડિલીટ કર્યા પછી JSON માંથી ફરી પાછી ન આવે
+    if (srvCountRes.rows[0].cnt > 0 && !servicesAlreadySeeded) {
+      await this.markSeededFlag('services_seeded_v1');
+    }
+
+    const shouldSeedServices = srvCountRes.rows[0].cnt === 0 && !servicesAlreadySeeded;
+    const shouldSeedProfile = profCountRes.rows[0].cnt === 0;
+
+    if (shouldSeedServices || shouldSeedProfile) {
       const result = await this.seedMissingDefaults({
-        seedServicesIfAny: srvCountRes.rows[0].cnt === 0,
-        seedProfileIfEmpty: profCountRes.rows[0].cnt === 0
+        seedServicesIfAny: shouldSeedServices,
+        seedProfileIfEmpty: shouldSeedProfile
       });
       if (result.insertedServices > 0) {
         console.log(`PostgreSQL માં ${result.insertedServices} પ્રારંભિક પૂજાઓ સીડ કરવામાં આવી.`);
@@ -192,6 +226,7 @@ class DbStore {
             insertedServices += res.rowCount || 0;
           }
           await client.query('COMMIT');
+          await this.markSeededFlag('services_seeded_v1');
         } catch (err) {
           await client.query('ROLLBACK');
           throw err;
@@ -257,7 +292,14 @@ class DbStore {
     return list.find(s => s.id === id) || null;
   }
 
+  ensureWriteAllowed() {
+    if ((process.env.DATABASE_URL || '').trim() && !this.isPostgresActive()) {
+      throw new Error('પરમનન્ટ ડેટાબેઝ (Supabase PostgreSQL) સાથે કનેક્શન ઉપલબ્ધ નથી.');
+    }
+  }
+
   async addService(newService) {
+    this.ensureWriteAllowed();
     if (this.isPostgresActive()) {
       const minRes = await this.pool.query('SELECT COALESCE(MIN(sort_order), 0)::bigint AS min_order FROM pooja_services');
       const nextOrder = BigInt(minRes.rows[0].min_order) - 1n;
@@ -281,6 +323,7 @@ class DbStore {
   }
 
   async updateService(id, updatedFields) {
+    this.ensureWriteAllowed();
     if (this.isPostgresActive()) {
       const existing = await this.getServiceById(id);
       if (!existing) return null;
@@ -318,9 +361,11 @@ class DbStore {
   }
 
   async deleteService(id) {
+    this.ensureWriteAllowed();
     if (this.isPostgresActive()) {
-      const res = await this.pool.query('DELETE FROM pooja_services WHERE id = $1', [id]);
+      const res = await this.pool.query('DELETE FROM pooja_services WHERE id = $1 RETURNING id', [id]);
       if (res.rowCount === 0) return false;
+      await this.markSeededFlag('services_seeded_v1');
       return true;
     }
 

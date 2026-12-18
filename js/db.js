@@ -532,7 +532,24 @@ class DatabaseManager {
 
   // DELETE POOJA (પૂજા કાઢી નાખો)
   async deleteService(id) {
-    let current = await this.getServices();
+    // Call Server Database DELETE API first; never remove from local state/UI if server fails
+    let res;
+    try {
+      res = await apiFetch(`/api/services/${encodeURIComponent(id)}`, {
+        method: 'DELETE'
+      });
+    } catch (networkErr) {
+      throw new Error('સર્વર સાથે કનેક્શન થઈ શક્યું નથી. કૃપા કરીને ઇન્ટરનેટ/સર્વર તપાસી ફરી પ્રયાસ કરો.');
+    }
+
+    if (!res.ok) {
+      const errBody = await res.json().catch(() => ({}));
+      throw new Error(errBody.error || `પૂજા કાઢી શકાઈ નથી (સર્વર એરર ${res.status})`);
+    }
+
+    const current = Array.isArray(this.cachedServices)
+      ? this.cachedServices
+      : await this.getServices().catch(() => []);
     const updatedList = current.filter(s => s.id !== id);
     this.cachedServices = updatedList;
     this.lastServicesHash = this.computeServicesHash(updatedList);
@@ -556,19 +573,6 @@ class DatabaseManager {
       } catch (e) {}
     }
 
-    // Delete on Server Database via API
-    try {
-      const res = await apiFetch(`/api/services/${encodeURIComponent(id)}`, {
-        method: 'DELETE'
-      });
-      if (!res.ok && res.status !== 404) {
-        const errBody = await res.json().catch(() => ({}));
-        throw new Error(errBody.error || `સર્વર એરર (${res.status})`);
-      }
-    } catch (err) {
-      if (err.message && (err.message.includes('સર્વર') || err.message.includes('ડેટા'))) throw err;
-      console.warn('સર્વર ડિલીટ એરર:', err);
-    }
     return true;
   }
 

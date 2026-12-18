@@ -165,10 +165,10 @@ app.delete('/api/services/:id', async (req, res) => {
     if (!deleted) {
       return res.status(404).json({ error: 'પૂજા મળી નથી' });
     }
-    res.json({ success: true, message: 'પૂજા સફળતાપૂર્વક ડિલીટ થઈ' });
+    res.json({ success: true, deletedId: req.params.id, message: 'પૂજા સફળતાપૂર્વક ડિલીટ થઈ' });
   } catch (err) {
     console.error('Delete service error:', err);
-    res.status(500).json({ error: 'ડેટા ડિલીટ કરવામાં ભૂલ આવી' });
+    res.status(500).json({ error: err.message || 'ડેટા ડિલીટ કરવામાં ભૂલ આવી' });
   }
 });
 
