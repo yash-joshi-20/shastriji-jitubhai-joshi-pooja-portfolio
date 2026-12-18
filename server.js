@@ -1,29 +1,10 @@
 const express = require('express');
 const path = require('path');
 const fs = require('fs');
-const { DbStore } = require('./db-store');
+const { DbStore, loadLocalEnv } = require('./db-store');
 
 // Load local .env / .env.local without overwriting host environment variables (e.g. Render)
-for (const envFile of ['.env', '.env.local']) {
-  const envPath = path.join(__dirname, envFile);
-  if (fs.existsSync(envPath)) {
-    const lines = fs.readFileSync(envPath, 'utf-8').split(/\r?\n/);
-    for (const line of lines) {
-      const trimmed = line.trim();
-      if (!trimmed || trimmed.startsWith('#')) continue;
-      const eqIdx = trimmed.indexOf('=');
-      if (eqIdx <= 0) continue;
-      const key = trimmed.slice(0, eqIdx).trim();
-      let val = trimmed.slice(eqIdx + 1).trim();
-      if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
-        val = val.slice(1, -1);
-      }
-      if (process.env[key] === undefined) {
-        process.env[key] = val;
-      }
-    }
-  }
-}
+loadLocalEnv(__dirname);
 
 const app = express();
 const PORT = process.env.PORT ? parseInt(process.env.PORT, 10) : 3000;

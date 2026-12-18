@@ -2,6 +2,31 @@ const fs = require('fs');
 const path = require('path');
 
 /**
+ * સ્થાનિક .env / .env.local લોડ કરો (હોસ્ટના પહેલેથી સેટ env વેરીએબલ્સ બદલ્યા વગર)
+ */
+function loadLocalEnv(rootDir = __dirname) {
+  for (const envFile of ['.env', '.env.local']) {
+    const envPath = path.join(rootDir, envFile);
+    if (!fs.existsSync(envPath)) continue;
+    const lines = fs.readFileSync(envPath, 'utf-8').split(/\r?\n/);
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith('#')) continue;
+      const eqIdx = trimmed.indexOf('=');
+      if (eqIdx <= 0) continue;
+      const key = trimmed.slice(0, eqIdx).trim();
+      let val = trimmed.slice(eqIdx + 1).trim();
+      if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
+        val = val.slice(1, -1);
+      }
+      if (process.env[key] === undefined) {
+        process.env[key] = val;
+      }
+    }
+  }
+}
+
+/**
  * શાસ્ત્રીજી પોર્ટલ - પરમનન્ટ ડેટાબેઝ અને JSON સ્ટોરેજ લેયર
  * 1. જો DATABASE_URL (PostgreSQL - Render / Neon / Supabase) સેટ હોય તો પરમનન્ટ PostgreSQL માં સ્ટોર કરે છે
  * 2. જો DATABASE_URL ન હોય તો સ્થાનિક data/services.json અને data/profile.json માં સ્ટોર કરે છે
@@ -120,24 +145,53 @@ class DbStore {
     if (!this.pool) return;
 
     const srvCountRes = await this.pool.query('SELECT COUNT(*)::int AS cnt FROM pooja_services');
-    if (srvCountRes.rows[0].cnt === 0) {
+    const profCountRes = await this.pool.query('SELECT COUNT(*)::int AS cnt FROM shastriji_profile');
+    if (srvCountRes.rows[0].cnt === 0 || profCountRes.rows[0].cnt === 0) {
+      const result = await this.seedMissingDefaults({
+        seedServicesIfAny: srvCountRes.rows[0].cnt === 0,
+        seedProfileIfEmpty: profCountRes.rows[0].cnt === 0
+      });
+      if (result.insertedServices > 0) {
+        console.log(`PostgreSQL માં ${result.insertedServices} પ્રારંભિક પૂજાઓ સીડ કરવામાં આવી.`);
+      }
+      if (result.insertedProfile > 0) {
+        console.log('PostgreSQL માં શાસ્ત્રીજી પ્રોફાઈલ સીડ કરવામાં આવી.');
+      }
+    }
+  }
+
+  /**
+   * ફક્ત ખૂટતી IDs વાળી પૂજાઓ અને ખાલી હોય તો પ્રોફાઈલ ઉમેરો (ON CONFLICT DO NOTHING)
+   * જેથી લાઈવ એડમિનના કોઈ પણ ફેરફારો ઓવરરાઈટ ન થાય.
+   */
+  async seedMissingDefaults({ seedServicesIfAny = true, seedProfileIfEmpty = true } = {}) {
+    if (!this.pool) {
+      throw new Error('PostgreSQL pool સક્રિય નથી.');
+    }
+
+    let insertedServices = 0;
+    let totalSeedServices = 0;
+    let insertedProfile = 0;
+
+    if (seedServicesIfAny) {
       const seedServices = this.readJson(this.servicesFile, []);
       if (Array.isArray(seedServices) && seedServices.length > 0) {
+        totalSeedServices = seedServices.length;
         const client = await this.pool.connect();
         try {
           await client.query('BEGIN');
           for (let i = 0; i < seedServices.length; i++) {
             const srv = seedServices[i];
             if (!srv || !srv.id) continue;
-            await client.query(
+            const res = await client.query(
               `INSERT INTO pooja_services (id, sort_order, data)
                VALUES ($1, $2, $3::jsonb)
                ON CONFLICT (id) DO NOTHING`,
               [srv.id, i, JSON.stringify(srv)]
             );
+            insertedServices += res.rowCount || 0;
           }
           await client.query('COMMIT');
-          console.log(`PostgreSQL માં ${seedServices.length} પ્રારંભિક પૂજાઓ સીડ કરવામાં આવી.`);
         } catch (err) {
           await client.query('ROLLBACK');
           throw err;
@@ -147,18 +201,39 @@ class DbStore {
       }
     }
 
-    const profCountRes = await this.pool.query('SELECT COUNT(*)::int AS cnt FROM shastriji_profile');
-    if (profCountRes.rows[0].cnt === 0) {
+    if (seedProfileIfEmpty) {
       const seedProfile = this.readJson(this.profileFile, {});
       if (seedProfile && Object.keys(seedProfile).length > 0) {
-        await this.pool.query(
+        const res = await this.pool.query(
           `INSERT INTO shastriji_profile (id, data)
            VALUES (1, $1::jsonb)
            ON CONFLICT (id) DO NOTHING`,
           [JSON.stringify(seedProfile)]
         );
-        console.log('PostgreSQL માં શાસ્ત્રીજી પ્રોફાઈલ સીડ કરવામાં આવી.');
+        insertedProfile = res.rowCount || 0;
       }
+    }
+
+    const [srvCount, profCount] = await Promise.all([
+      this.pool.query('SELECT COUNT(*)::int AS cnt FROM pooja_services'),
+      this.pool.query('SELECT COUNT(*)::int AS cnt FROM shastriji_profile')
+    ]);
+
+    return {
+      insertedServices,
+      skippedServices: Math.max(0, totalSeedServices - insertedServices),
+      totalSeedServices,
+      insertedProfile,
+      servicesCount: srvCount.rows[0].cnt,
+      profileCount: profCount.rows[0].cnt
+    };
+  }
+
+  async close() {
+    if (this.pool) {
+      await this.pool.end();
+      this.pool = null;
+      this.pgReady = false;
     }
   }
 
@@ -330,4 +405,4 @@ class DbStore {
   }
 }
 
-module.exports = { DbStore };
+module.exports = { DbStore, loadLocalEnv };
