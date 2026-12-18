@@ -116,6 +116,7 @@
     import { mountCardGenerator } from './js/card-generator.js';
     import { openScannerModal } from './js/image-scanner.js';
     import { sharePamphletImageOnWhatsApp } from './js/pamphlet-export.js';
+    import { openDeleteConfirmDialog } from './js/admin.js';
 
     class StandaloneAdmin {
       constructor() {
@@ -174,18 +175,19 @@
         }
       }
 
-      showToast(message) {
+      showToast(message, type = 'success') {
         const container = document.getElementById('toastContainer');
         if (!container) return;
         const toast = document.createElement('div');
-        toast.className = 'toast';
-        toast.innerHTML = `<span style="display: inline-flex;">${ICONS.check}</span> <span>${message}</span>`;
+        toast.className = type === 'error' ? 'toast toast-error' : 'toast';
+        const iconSvg = type === 'error' ? ICONS.close : ICONS.check;
+        toast.innerHTML = `<span style="display: inline-flex;">${iconSvg}</span> <span>${message}</span>`;
         container.appendChild(toast);
         setTimeout(() => {
           toast.style.opacity = '0';
           toast.style.transition = 'opacity 0.3s ease';
           setTimeout(() => toast.remove(), 300);
-        }, 3500);
+        }, type === 'error' ? 5000 : 3500);
       }
 
       logout() {
@@ -758,17 +760,23 @@
           });
         });
 
-        // Wire Delete Buttons
+        // Wire Delete Buttons (Custom Gujarati Confirmation Modal)
         workspace.querySelectorAll('.del-srv-btn').forEach(btn => {
           btn.addEventListener('click', async (e) => {
             const id = e.currentTarget.dataset.id;
-            const srv = await db.getServiceById(id);
-            const confirmDel = confirm(`શું આપ ખરેખર "${srv?.title || 'આ પૂજા'}" પૂજા પોર્ટફોલિયોમાંથી કાઢી નાખવા માંગો છો?`);
-            if (confirmDel) {
-              await db.deleteService(id);
-              this.showToast('પૂજા સફળતાપૂર્વક કાઢી નાખવામાં આવી.');
-              await this.renderDashboard();
-            }
+            const srv = this.cachedServices.find(s => s.id === id) || await db.getServiceById(id);
+            openDeleteConfirmDialog({
+              service: srv || { id, title: 'આ પૂજા' },
+              onConfirm: async () => {
+                await db.deleteService(id);
+                this.showToast('પૂજા સફળતાપૂર્વક કાઢી નાખવામાં આવી.');
+                this.checkServerStatus();
+                await this.renderDashboard();
+              },
+              onError: (err) => {
+                this.showToast(err?.message || 'પૂજા કાઢી નાખવામાં ભૂલ આવી.', 'error');
+              }
+            });
           });
         });
       }
